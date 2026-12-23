@@ -1,23 +1,118 @@
-@Library('jenkins-shared-library') _
+// Shared pipeline for Node.js projects that deploy to Vercel.
+// Each project calls nodeVercelPipeline(...) from its own Jenkinsfile.
+//
+// Settings:
+//   apps              (required) list of folders to build, each with:
+//                       dir      folder name ('.' for the project root)
+//                       install  install command (default: npm ci)
+//                       checks   list of check commands (optional)
+//                       build    build command (optional)
+//   vercelProjectId   ID of the Jenkins credential holding the Vercel project ID.
+//                     Leave it out and the project is checked but never deployed.
+//   smokeUrls         addresses to open after a deploy (optional)
+//   deployBranch      branch that goes live (default: main)
 
-nodeVercelPipeline(
-    apps: [
-        [
-            dir: 'api',
-            install: 'npx -y pnpm@12.30.1 install --frozen-lockfile',
-            checks: ['npm run typecheck'],
-            build: 'npm run build'
-        ],
-        [
-            dir: 'web',
-            install: 'npx -y pnpm@12.30.1 install --frozen-lockfile',
-            checks: ['npm run lint'],
-            build: 'npm run build'
-        ]
-    ],
-    vercelProjectId: 'vercel-project-id',
-    smokeUrls: [
-        'https://leap-rag-app.vercel.app/health',
-        'https://leap-rag-app.vercel.app/health/db'
-    ]
-)
+def call(Map config) {
+    pipeline {
+        agent any
+
+        tools {
+            nodejs 'node22'
+        }
+
+        environment {
+            CI = 'true'
+            NEXT_TELEMETRY_DISABLED = '1'
+        }
+
+        options {
+            timeout(time: 20, unit: 'MINUTES')
+            disableConcurrentBuilds()
+            buildDiscarder(logRotator(numToKeepStr: '10'))
+        }
+
+        stages {
+            stage('Install') {
+                steps {
+                    script {
+                        for (app in config.apps) {
+                            dir(app.dir) {
+                                sh(app.install ?: 'npm ci')
+                            }
+                        }
+                    }
+                }
+            }
+
+            stage('Check code') {
+                steps {
+                    script {
+                        for (app in config.apps) {
+                            dir(app.dir) {
+                                for (command in (app.checks ?: [])) {
+                                    sh(command)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            stage('Build') {
+                steps {
+                    script {
+                        for (app in config.apps) {
+                            if (app.build) {
+                                dir(app.dir) {
+                                    sh(app.build)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Only runs if every stage above passed, and only for the live branch
+            stage('Deploy') {
+                when {
+                    expression {
+                        config.vercelProjectId && env.GIT_BRANCH == "origin/${config.deployBranch ?: 'main'}"
+                    }
+                }
+                steps {
+                    withCredentials([
+                        string(credentialsId: 'vercel-token', variable: 'VERCEL_TOKEN'),
+                        string(credentialsId: 'vercel-org-id', variable: 'VERCEL_ORG_ID'),
+                        string(credentialsId: config.vercelProjectId, variable: 'VERCEL_PROJECT_ID')
+                    ]) {
+                        sh 'npx -y vercel@69.7.0 deploy --prod --yes'
+                    }
+                }
+            }
+
+            stage('Smoke test') {
+                when {
+                    expression {
+                        config.vercelProjectId && config.smokeUrls && env.GIT_BRANCH == "origin/${config.deployBranch ?: 'main'}"
+                    }
+                }
+                steps {
+                    script {
+                        for (url in config.smokeUrls) {
+                            sh("curl -fsS --retry 5 --retry-delay 5 '${url}'")
+                        }
+                    }
+                }
+            }
+        }
+
+        post {
+            success {
+                echo "${env.JOB_NAME} passed every stage."
+            }
+            failure {
+                echo "${env.JOB_NAME} failed: open the red stage and read its log."
+            }
+        }
+    }
+}
