@@ -89,9 +89,19 @@ def call(Map config) {
                 post {
                     always {
                         script {
-                            // Needs the JUnit plugin; skipped (not failed) if it isn't installed
+                            // Needs the JUnit plugin; skipped (not failed) if it isn't installed.
+                            // skipPublishingChecks: don't try to post results to GitHub Checks (not set up here).
                             try {
-                                junit(allowEmptyResults: true, testResults: config.testReports ?: '**/test-results/*.xml')
+                                def summary = junit(
+                                    allowEmptyResults: true,
+                                    skipPublishingChecks: true,
+                                    testResults: config.testReports ?: '**/test-results/*.xml'
+                                )
+                                if (summary.totalCount > 0) {
+                                    echo "Tests: ${summary.totalCount} run, ${summary.passCount} passed, ${summary.failCount} failed, ${summary.skipCount} skipped"
+                                } else {
+                                    echo 'Tests: no test report found. Does the test command write JUnit XML to test-results/?'
+                                }
                             } catch (NoSuchMethodError ignored) {
                                 echo 'JUnit plugin not installed: skipping the Test Results report.'
                             }
