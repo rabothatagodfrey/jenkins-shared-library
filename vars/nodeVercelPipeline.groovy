@@ -6,11 +6,14 @@
 //                       dir      folder name ('.' for the project root)
 //                       install  install command (default: npm ci)
 //                       checks   list of check commands (optional)
+//                       test     test command (optional), run in its own Test stage
 //                       build    build command (optional)
 //   vercelProjectId   ID of the Jenkins credential holding the Vercel project ID.
 //                     Leave it out and the project is checked but never deployed.
 //   smokeUrls         addresses to open after a deploy (optional)
 //   deployBranch      branch that goes live (default: main)
+//   testReports       where test commands write JUnit XML reports
+//                     (default: '**/test-results/*.xml'). Shown in Jenkins' Test Results tab.
 
 def call(Map config) {
     pipeline {
@@ -52,6 +55,45 @@ def call(Map config) {
                                 for (command in (app.checks ?: [])) {
                                     sh(command)
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Runs every push. A failing test stops the pipeline here, so nothing is deployed.
+            stage('Test') {
+                when {
+                    // A plain loop rather than .any { }: Jenkins pipelines can't always run closures here
+                    expression {
+                        def hasTests = false
+                        for (app in config.apps) {
+                            if (app.test) {
+                                hasTests = true
+                            }
+                        }
+                        return hasTests
+                    }
+                }
+                steps {
+                    script {
+                        for (app in config.apps) {
+                            if (app.test) {
+                                dir(app.dir) {
+                                    sh(app.test)
+                                }
+                            }
+                        }
+                    }
+                }
+                post {
+                    always {
+                        script {
+                            // Needs the JUnit plugin; skipped (not failed) if it isn't installed
+                            try {
+                                junit(allowEmptyResults: true, testResults: config.testReports ?: '**/test-results/*.xml')
+                            } catch (NoSuchMethodError ignored) {
+                                echo 'JUnit plugin not installed: skipping the Test Results report.'
                             }
                         }
                     }
